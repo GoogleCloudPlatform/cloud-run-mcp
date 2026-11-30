@@ -911,4 +911,28 @@ describe('composeBuild', () => {
       await fs.promises.rm(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('should forward ingress to triggerCloudBuild dry run', async () => {
+    const resourcesConfig = {
+      source_builds: {
+        web: { context: 'web_dir' },
+      },
+    };
+    const { composeBuild } = await getBuildModule();
+
+    await composeBuild(
+      resourcesConfig,
+      'mock-token',
+      'mock-project',
+      'us-central1',
+      '/folder',
+      () => {},
+      'INGRESS_TRAFFIC_INTERNAL_ONLY'
+    );
+
+    assert.strictEqual(context.runClient.createService.mock.callCount(), 1);
+    const { service } =
+      context.runClient.createService.mock.calls[0].arguments[0];
+    assert.strictEqual(service.ingress, 'INGRESS_TRAFFIC_INTERNAL_ONLY');
+  });
 });
