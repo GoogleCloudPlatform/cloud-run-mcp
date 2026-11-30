@@ -99,7 +99,7 @@ describe('Deploy Compose', () => {
       '../../lib/cloud-api/build.js': {
         triggerCloudBuild: triggerCloudBuildMock,
         composeBuild: mock.fn(
-          async (resourcesConfig, token, pId, reg, fPath, cb) => {
+          async (resourcesConfig, token, pId, reg, fPath, ingress, cb) => {
             for (const serviceName in resourcesConfig.source_builds) {
               const imageUrl = `${reg}-docker.pkg.dev/${pId}/mcp-cloud-run-deployments/${serviceName}:latest`;
               const buildResult = await triggerCloudBuildMock(
@@ -111,7 +111,8 @@ describe('Deploy Compose', () => {
                 imageUrl,
                 true,
                 token,
-                cb
+                cb,
+                ingress
               );
               resourcesConfig.source_builds[serviceName].image_id =
                 buildResult.results.images[0].name;
@@ -471,6 +472,188 @@ describe('Deploy Compose', () => {
       call.arguments[0].requestBody.metadata.name,
       sanitizedName
     );
+  });
+
+  test('applies ingress policy annotation to v1 service config and forwards ingress to composeBuild', async () => {
+    const prepareSourceDirectoryMock = mock.fn(async () => '/tmp/temp-dir');
+    const getProjectNumberMock = mock.fn(async () => '123456');
+    const downloadRunComposeMock = mock.fn(async () => '/bin/run-compose');
+    const resourceComposeMock = mock.fn(async () =>
+      JSON.stringify({
+        source_builds: {
+          web: { context: 'app' },
+        },
+      })
+    );
+    const translateComposeMock = mock.fn(async () =>
+      JSON.stringify({
+        models: { 'my-model': 'model.yaml' },
+        services: { web: 'web.yaml' },
+      })
+    );
+    const composeBuildMock = mock.fn(async (rc) => rc);
+    const replaceServiceMock = mock.fn(async (params) => {
+      if (params.name.endsWith('/web')) {
+        const err = new Error('Not found');
+        err.code = 404;
+        throw err;
+      }
+      return { data: { metadata: { name: 'my-model' } } };
+    });
+    const createServiceMock = mock.fn(async () => ({
+      data: { status: { url: 'https://web.a.run.app' } },
+    }));
+
+    const { deploy } = await esmock('../../lib/deployment/deployer.js', {
+      '../../lib/deployment/helpers.js': {
+        makeFileDeploymentMetadata: mock.fn(() => ({
+          hasDockerfile: false,
+          composeFilePath,
+          deploymentAttrs: {},
+        })),
+      },
+      '../../lib/deployment/source-processor.js': {
+        prepareSourceDirectory: prepareSourceDirectoryMock,
+        cleanupTempDirectory: mock.fn(),
+      },
+      '../../lib/util/helpers.js': {
+        getProjectNumber: getProjectNumberMock,
+        logAndProgress: mock.fn(),
+        sanitizeCloudRunServiceName: (name) => name,
+      },
+      '../../lib/deployment/compose.js': {
+        runCompose: downloadRunComposeMock,
+        resourceCompose: resourceComposeMock,
+        translateCompose: translateComposeMock,
+        composeVolumes: mock.fn(async (rc) => rc),
+        composeSecrets: mock.fn(async (rc) => rc),
+      },
+      '../../lib/cloud-api/build.js': {
+        composeBuild: composeBuildMock,
+      },
+      '../../lib/clients.js': {
+        getRunV1Client: mock.fn(async () => ({
+          namespaces: {
+            services: {
+              replaceService: replaceServiceMock,
+              create: createServiceMock,
+            },
+          },
+        })),
+      },
+      fs: {
+        promises: {
+          readFile: mock.fn(
+            async () =>
+              'metadata:\n  name: web\n  annotations:\n    existing: keep\n    run.googleapis.com/ingress: all'
+          ),
+        },
+      },
+      path: path,
+    });
+
+    await deploy({
+      projectId,
+      region,
+      files,
+      accessToken,
+      progressCallback: mock.fn(),
+      ingress: 'INGRESS_TRAFFIC_INTERNAL_ONLY',
+    });
+
+    // Verify composeBuild received ingress
+    assert.strictEqual(composeBuildMock.mock.callCount(), 1);
+    assert.strictEqual(
+      composeBuildMock.mock.calls[0].arguments[5],
+      'INGRESS_TRAFFIC_INTERNAL_ONLY'
+    );
+
+    // Verify model deployed via replaceService got internal ingress annotation and preserved existing annotations
+    assert.strictEqual(replaceServiceMock.mock.callCount(), 2);
+    const modelBody = replaceServiceMock.mock.calls[0].arguments[0].requestBody;
+    assert.strictEqual(
+      modelBody.metadata.annotations['run.googleapis.com/ingress'],
+      'internal'
+    );
+    assert.strictEqual(modelBody.metadata.annotations['existing'], 'keep');
+
+    // Verify service deployed via create fallback got internal ingress annotation
+    assert.strictEqual(createServiceMock.mock.callCount(), 1);
+    const webBody = createServiceMock.mock.calls[0].arguments[0].requestBody;
+    assert.strictEqual(
+      webBody.metadata.annotations['run.googleapis.com/ingress'],
+      'internal'
+    );
+    assert.strictEqual(webBody.metadata.annotations['existing'], 'keep');
+  });
+
+  test('maps all v2 ingress policy values to v1 annotation values in deployCompose', async () => {
+    const cases = [
+      ['INGRESS_TRAFFIC_ALL', 'all'],
+      ['INGRESS_TRAFFIC_INTERNAL_ONLY', 'internal'],
+      [
+        'INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER',
+        'internal-and-cloud-load-balancing',
+      ],
+      ['INGRESS_TRAFFIC_NONE', 'none'],
+    ];
+
+    for (const [v2Ingress, expectedV1Ingress] of cases) {
+      const replaceServiceMock = mock.fn(async () => ({
+        data: { status: { url: 'https://web.a.run.app' } },
+      }));
+
+      const { deployCompose } = await esmock(
+        '../../lib/deployment/deployer.js',
+        {
+          '../../lib/deployment/source-processor.js': {
+            prepareSourceDirectory: mock.fn(async () => '/tmp/temp-dir'),
+            cleanupTempDirectory: mock.fn(),
+          },
+          '../../lib/util/helpers.js': {
+            getProjectNumber: mock.fn(async () => '123456'),
+            logAndProgress: mock.fn(),
+            sanitizeCloudRunServiceName: (name) => name,
+          },
+          '../../lib/deployment/compose.js': {
+            runCompose: mock.fn(async () => '/bin/run-compose'),
+            resourceCompose: mock.fn(async () => JSON.stringify({})),
+            translateCompose: mock.fn(async () =>
+              JSON.stringify({ services: { web: 'web.yaml' } })
+            ),
+            composeVolumes: mock.fn(async (rc) => rc),
+            composeSecrets: mock.fn(async (rc) => rc),
+          },
+          '../../lib/clients.js': {
+            getRunV1Client: mock.fn(async () => ({
+              namespaces: { services: { replaceService: replaceServiceMock } },
+            })),
+          },
+          fs: {
+            promises: {
+              readFile: mock.fn(async () => 'metadata:\n  name: web'),
+            },
+          },
+          path: path,
+        }
+      );
+
+      await deployCompose({
+        projectId,
+        region,
+        files,
+        composeFilePath,
+        accessToken,
+        progressCallback: mock.fn(),
+        ingress: v2Ingress,
+      });
+
+      const body = replaceServiceMock.mock.calls[0].arguments[0].requestBody;
+      assert.strictEqual(
+        body.metadata.annotations['run.googleapis.com/ingress'],
+        expectedV1Ingress
+      );
+    }
   });
 });
 

@@ -723,6 +723,7 @@ describe('composeBuild', () => {
       'mock-project',
       'us-central1',
       '/folder',
+      undefined,
       () => {}
     );
 
@@ -791,6 +792,7 @@ describe('composeBuild', () => {
       'mock-project',
       'us-central1',
       '/folder',
+      undefined,
       () => {}
     );
 
@@ -816,6 +818,7 @@ describe('composeBuild', () => {
       'mock-project',
       'us-central1',
       '/folder',
+      undefined,
       () => {}
     );
 
@@ -838,6 +841,7 @@ describe('composeBuild', () => {
         'mock-project',
         'us-central1',
         '/folder',
+        undefined,
         () => {}
       ),
       /resolves outside the project directory/
@@ -864,6 +868,7 @@ describe('composeBuild', () => {
         'mock-project',
         'us-central1',
         '/folder',
+        undefined,
         () => {}
       ),
       /must be a relative path/
@@ -898,6 +903,7 @@ describe('composeBuild', () => {
           'mock-project',
           'us-central1',
           projectDir,
+          undefined,
           () => {}
         ),
         /resolves outside the project directory/
@@ -910,5 +916,29 @@ describe('composeBuild', () => {
     } finally {
       await fs.promises.rm(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it('should forward ingress to triggerCloudBuild dry run', async () => {
+    const resourcesConfig = {
+      source_builds: {
+        web: { context: 'web_dir' },
+      },
+    };
+    const { composeBuild } = await getBuildModule();
+
+    await composeBuild(
+      resourcesConfig,
+      'mock-token',
+      'mock-project',
+      'us-central1',
+      '/folder',
+      'INGRESS_TRAFFIC_INTERNAL_ONLY',
+      () => {}
+    );
+
+    assert.strictEqual(context.runClient.createService.mock.callCount(), 1);
+    const { service } =
+      context.runClient.createService.mock.calls[0].arguments[0];
+    assert.strictEqual(service.ingress, 'INGRESS_TRAFFIC_INTERNAL_ONLY');
   });
 });
