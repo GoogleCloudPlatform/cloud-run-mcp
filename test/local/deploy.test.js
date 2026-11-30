@@ -99,7 +99,7 @@ describe('Deploy Compose', () => {
       '../../lib/cloud-api/build.js': {
         triggerCloudBuild: triggerCloudBuildMock,
         composeBuild: mock.fn(
-          async (resourcesConfig, token, pId, reg, fPath, ingress, cb) => {
+          async (resourcesConfig, token, pId, reg, fPath, cb, ingress) => {
             for (const serviceName in resourcesConfig.source_builds) {
               const imageUrl = `${reg}-docker.pkg.dev/${pId}/mcp-cloud-run-deployments/${serviceName}:latest`;
               const buildResult = await triggerCloudBuildMock(
@@ -564,7 +564,7 @@ describe('Deploy Compose', () => {
     // Verify composeBuild received ingress
     assert.strictEqual(composeBuildMock.mock.callCount(), 1);
     assert.strictEqual(
-      composeBuildMock.mock.calls[0].arguments[5],
+      composeBuildMock.mock.calls[0].arguments[6],
       'INGRESS_TRAFFIC_INTERNAL_ONLY'
     );
 
@@ -653,6 +653,38 @@ describe('Deploy Compose', () => {
         body.metadata.annotations['run.googleapis.com/ingress'],
         expectedV1Ingress
       );
+    }
+  });
+
+  test('rejects unknown or prototype ingress policy values early in deployCompose', async () => {
+    for (const invalidIngress of ['INVALID_POLICY', 'constructor']) {
+      const prepareSourceDirectoryMock = mock.fn(async () => '/tmp/temp-dir');
+      const { deployCompose } = await esmock(
+        '../../lib/deployment/deployer.js',
+        {
+          '../../lib/deployment/source-processor.js': {
+            prepareSourceDirectory: prepareSourceDirectoryMock,
+            cleanupTempDirectory: mock.fn(),
+          },
+          '../../lib/util/helpers.js': {
+            logAndProgress: mock.fn(),
+          },
+        }
+      );
+
+      await assert.rejects(
+        deployCompose({
+          projectId,
+          region,
+          files,
+          composeFilePath,
+          accessToken,
+          progressCallback: mock.fn(),
+          ingress: invalidIngress,
+        }),
+        /Invalid ingress policy/
+      );
+      assert.strictEqual(prepareSourceDirectoryMock.mock.callCount(), 0);
     }
   });
 });

@@ -723,7 +723,6 @@ describe('composeBuild', () => {
       'mock-project',
       'us-central1',
       '/folder',
-      undefined,
       () => {}
     );
 
@@ -792,7 +791,6 @@ describe('composeBuild', () => {
       'mock-project',
       'us-central1',
       '/folder',
-      undefined,
       () => {}
     );
 
@@ -818,7 +816,6 @@ describe('composeBuild', () => {
       'mock-project',
       'us-central1',
       '/folder',
-      undefined,
       () => {}
     );
 
@@ -841,7 +838,6 @@ describe('composeBuild', () => {
         'mock-project',
         'us-central1',
         '/folder',
-        undefined,
         () => {}
       ),
       /resolves outside the project directory/
@@ -868,7 +864,6 @@ describe('composeBuild', () => {
         'mock-project',
         'us-central1',
         '/folder',
-        undefined,
         () => {}
       ),
       /must be a relative path/
@@ -903,7 +898,6 @@ describe('composeBuild', () => {
           'mock-project',
           'us-central1',
           projectDir,
-          undefined,
           () => {}
         ),
         /resolves outside the project directory/
@@ -932,8 +926,8 @@ describe('composeBuild', () => {
       'mock-project',
       'us-central1',
       '/folder',
-      'INGRESS_TRAFFIC_INTERNAL_ONLY',
-      () => {}
+      () => {},
+      'INGRESS_TRAFFIC_INTERNAL_ONLY'
     );
 
     assert.strictEqual(context.runClient.createService.mock.callCount(), 1);
