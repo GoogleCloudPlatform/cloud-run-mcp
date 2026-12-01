@@ -21,10 +21,6 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import esmock from 'esmock';
-import {
-  prepareSourceDirectory,
-  cleanupTempDirectory,
-} from '../../lib/deployment/source-processor.js';
 
 describe('Source Processor', () => {
   const fspMock = {
@@ -87,6 +83,16 @@ describe('Source Processor', () => {
     const maliciousDir = path.join(baseTmp, `app-$(touch ${markerFile})`);
     let tempDir;
 
+    const sourceProcessor = await esmock(
+      '../../lib/deployment/source-processor.js',
+      {
+        'node:os': {
+          homedir: () => baseTmp,
+          tmpdir: os.tmpdir,
+        },
+      }
+    );
+
     try {
       await fsp.mkdir(maliciousDir, { recursive: true });
       await fsp.writeFile(
@@ -94,8 +100,12 @@ describe('Source Processor', () => {
         'console.log(1);'
       );
 
-      tempDir = await prepareSourceDirectory([maliciousDir]);
+      tempDir = await sourceProcessor.prepareSourceDirectory([maliciousDir]);
 
+      assert.ok(
+        tempDir.startsWith(baseTmp),
+        'Temp dir should be created inside mocked home directory'
+      );
       assert.equal(
         fs.existsSync(markerFile),
         false,
@@ -107,7 +117,7 @@ describe('Source Processor', () => {
       );
       assert.equal(copiedContent, 'console.log(1);');
     } finally {
-      await cleanupTempDirectory(tempDir);
+      await sourceProcessor.cleanupTempDirectory(tempDir);
       await fsp.rm(baseTmp, { recursive: true, force: true });
     }
   });
