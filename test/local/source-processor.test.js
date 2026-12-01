@@ -26,6 +26,7 @@ describe('Source Processor', () => {
   const fspMock = {
     mkdir: mock.fn(),
     stat: mock.fn(),
+    realpath: mock.fn(async (p) => p),
     copyFile: mock.fn(),
     cp: mock.fn(),
     rm: mock.fn(),
@@ -34,6 +35,7 @@ describe('Source Processor', () => {
   test('prepareSourceDirectory creates temp dir and copies files', async () => {
     fspMock.mkdir.mock.resetCalls();
     fspMock.stat.mock.resetCalls();
+    fspMock.realpath.mock.resetCalls();
     fspMock.copyFile.mock.resetCalls();
     fspMock.cp.mock.resetCalls();
 
@@ -71,7 +73,7 @@ describe('Source Processor', () => {
     assert.deepEqual(fspMock.cp.mock.calls[0].arguments, [
       '/path/to/source/dir1',
       tempDir,
-      { recursive: true },
+      { recursive: true, verbatimSymlinks: true },
     ]);
   });
 
@@ -79,8 +81,8 @@ describe('Source Processor', () => {
     const baseTmp = await fsp.mkdtemp(
       path.join(os.tmpdir(), 'source-processor-test-')
     );
-    const markerFile = path.join(baseTmp, 'pwned');
-    const maliciousDir = path.join(baseTmp, `app-$(touch ${markerFile})`);
+    const markerName = `pwned-${Date.now()}`;
+    const maliciousDir = path.join(baseTmp, `app-$(touch ${markerName})`);
     let tempDir;
 
     const sourceProcessor = await esmock(
@@ -107,7 +109,7 @@ describe('Source Processor', () => {
         'Temp dir should be created inside mocked home directory'
       );
       assert.equal(
-        fs.existsSync(markerFile),
+        fs.existsSync(markerName),
         false,
         'Shell command in directory name must not be executed'
       );
@@ -116,6 +118,86 @@ describe('Source Processor', () => {
         'utf-8'
       );
       assert.equal(copiedContent, 'console.log(1);');
+    } finally {
+      await sourceProcessor.cleanupTempDirectory(tempDir);
+      await fsp.rm(baseTmp, { recursive: true, force: true });
+      await fsp.rm(markerName, { force: true });
+    }
+  });
+
+  test('prepareSourceDirectory preserves relative symlinks inside the source folder', async () => {
+    const baseTmp = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'source-processor-symlink-test-')
+    );
+    const sourceDir = path.join(baseTmp, 'project');
+    const configDir = path.join(sourceDir, 'config');
+    let tempDir;
+
+    const sourceProcessor = await esmock(
+      '../../lib/deployment/source-processor.js',
+      {
+        'node:os': {
+          homedir: () => baseTmp,
+          tmpdir: os.tmpdir,
+        },
+      }
+    );
+
+    try {
+      await fsp.mkdir(configDir, { recursive: true });
+      await fsp.writeFile(path.join(configDir, 'app.conf'), 'port=8080');
+      await fsp.symlink('./config', path.join(sourceDir, 'config-link'), 'dir');
+
+      tempDir = await sourceProcessor.prepareSourceDirectory([sourceDir]);
+
+      const copiedLink = path.join(tempDir, 'config-link');
+      const linkTarget = await fsp.readlink(copiedLink);
+      assert.equal(linkTarget, './config');
+
+      const resolvedTempDir = await fsp.realpath(tempDir);
+      const resolvedLinkTarget = await fsp.realpath(copiedLink);
+      assert.equal(resolvedLinkTarget, path.join(resolvedTempDir, 'config'));
+      const content = await fsp.readFile(
+        path.join(copiedLink, 'app.conf'),
+        'utf-8'
+      );
+      assert.equal(content, 'port=8080');
+    } finally {
+      await sourceProcessor.cleanupTempDirectory(tempDir);
+      await fsp.rm(baseTmp, { recursive: true, force: true });
+    }
+  });
+
+  test('prepareSourceDirectory copies contents when source folder is a symlink', async () => {
+    const baseTmp = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'source-processor-linkdir-test-')
+    );
+    const realDir = path.join(baseTmp, 'real-project');
+    const linkedDir = path.join(baseTmp, 'linked-project');
+    let tempDir;
+
+    const sourceProcessor = await esmock(
+      '../../lib/deployment/source-processor.js',
+      {
+        'node:os': {
+          homedir: () => baseTmp,
+          tmpdir: os.tmpdir,
+        },
+      }
+    );
+
+    try {
+      await fsp.mkdir(realDir, { recursive: true });
+      await fsp.writeFile(path.join(realDir, 'index.js'), 'console.log(2);');
+      await fsp.symlink(realDir, linkedDir, 'dir');
+
+      tempDir = await sourceProcessor.prepareSourceDirectory([linkedDir]);
+
+      const copiedContent = await fsp.readFile(
+        path.join(tempDir, 'index.js'),
+        'utf-8'
+      );
+      assert.equal(copiedContent, 'console.log(2);');
     } finally {
       await sourceProcessor.cleanupTempDirectory(tempDir);
       await fsp.rm(baseTmp, { recursive: true, force: true });
