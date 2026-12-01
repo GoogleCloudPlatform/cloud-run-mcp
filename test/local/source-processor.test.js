@@ -16,26 +16,35 @@ limitations under the License.
 
 import { test, describe, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import esmock from 'esmock';
+import {
+  prepareSourceDirectory,
+  cleanupTempDirectory,
+} from '../../lib/deployment/source-processor.js';
 
 describe('Source Processor', () => {
   const fspMock = {
     mkdir: mock.fn(),
     stat: mock.fn(),
     copyFile: mock.fn(),
+    cp: mock.fn(),
     rm: mock.fn(),
   };
 
-  const childProcessMock = {
-    exec: mock.fn(),
-  };
-
   test('prepareSourceDirectory creates temp dir and copies files', async () => {
+    fspMock.mkdir.mock.resetCalls();
+    fspMock.stat.mock.resetCalls();
+    fspMock.copyFile.mock.resetCalls();
+    fspMock.cp.mock.resetCalls();
+
     const sourceProcessor = await esmock(
       '../../lib/deployment/source-processor.js',
       {
         'node:fs/promises': fspMock,
-        'node:child_process': childProcessMock,
       }
     );
 
@@ -44,12 +53,6 @@ describe('Source Processor', () => {
     fspMock.stat.mock.mockImplementation(async (filePath) => {
       if (filePath.endsWith('dir1')) return { isDirectory: () => true };
       return { isDirectory: () => false };
-    });
-
-    // Mock exec for directory copy (cp -R)
-    childProcessMock.exec.mock.mockImplementation((cmd, callback) => {
-      // Handle sync callback for util.promisify
-      if (callback) callback(null, 'ok', '');
     });
 
     const progressCallback = mock.fn();
@@ -67,12 +70,46 @@ describe('Source Processor', () => {
     assert.equal(fspMock.mkdir.mock.callCount(), 1);
     assert.equal(fspMock.copyFile.mock.callCount(), 1); // for file1.js
 
-    // Check if cp -R was called for dir1
-    const execCalls = childProcessMock.exec.mock.calls;
-    const cpCall = execCalls.find((call) =>
-      call.arguments[0].startsWith('cp -R')
+    // Check if fsp.cp was called for dir1
+    assert.equal(fspMock.cp.mock.callCount(), 1);
+    assert.deepEqual(fspMock.cp.mock.calls[0].arguments, [
+      '/path/to/source/dir1',
+      tempDir,
+      { recursive: true },
+    ]);
+  });
+
+  test('prepareSourceDirectory safely copies directories with shell metacharacters', async () => {
+    const baseTmp = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'source-processor-test-')
     );
-    assert.ok(cpCall, 'Should call cp -R for directories');
+    const markerFile = path.join(baseTmp, 'pwned');
+    const maliciousDir = path.join(baseTmp, `app-$(touch ${markerFile})`);
+    let tempDir;
+
+    try {
+      await fsp.mkdir(maliciousDir, { recursive: true });
+      await fsp.writeFile(
+        path.join(maliciousDir, 'index.js'),
+        'console.log(1);'
+      );
+
+      tempDir = await prepareSourceDirectory([maliciousDir]);
+
+      assert.equal(
+        fs.existsSync(markerFile),
+        false,
+        'Shell command in directory name must not be executed'
+      );
+      const copiedContent = await fsp.readFile(
+        path.join(tempDir, 'index.js'),
+        'utf-8'
+      );
+      assert.equal(copiedContent, 'console.log(1);');
+    } finally {
+      await cleanupTempDirectory(tempDir);
+      await fsp.rm(baseTmp, { recursive: true, force: true });
+    }
   });
 
   test('cleanupTempDirectory removes directory', async () => {
