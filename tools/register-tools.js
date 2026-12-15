@@ -59,6 +59,12 @@ function registerListProjectsTool(server, options) {
     'list_projects',
     {
       description: 'Lists available GCP projects',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       inputSchema: {},
     },
     gcpTool(options.gcpCredentialsAvailable, async () => {
@@ -93,6 +99,12 @@ function registerCreateProjectTool(server, options) {
     {
       description:
         'Creates a new GCP project and attempts to attach it to the first available billing account. A project ID can be optionally specified; otherwise it will be automatically generated.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
       inputSchema: {
         projectId: z
           .string()
@@ -150,6 +162,12 @@ function registerListServicesTool(server, options) {
     'list_services',
     {
       description: 'Lists all Cloud Run services in a given project.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       inputSchema: {
         project: withDefault(
           z.string().describe('Google Cloud project ID'),
@@ -205,6 +223,12 @@ function registerGetServiceTool(server, options) {
     'get_service',
     {
       description: 'Gets details for a specific Cloud Run service.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       inputSchema: {
         project: withDefault(
           z.string().describe('Google Cloud project ID containing the service'),
@@ -295,6 +319,12 @@ function registerGetServiceLogTool(server, options) {
     {
       description:
         'Gets Logs and Error Messages for a specific Cloud Run service.',
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
       inputSchema: {
         project: withDefault(
           z.string().describe('Google Cloud project ID containing the service'),
@@ -364,6 +394,12 @@ function registerDeployLocalFolderTool(server, options) {
     {
       description:
         'Deploy a local folder to Cloud Run. Takes an absolute folder path from the local filesystem that will be deployed. Use this tool if the entire folder content needs to be deployed.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
       inputSchema: {
         project: withDefault(
           z
@@ -455,6 +491,12 @@ function registerDeployFileContentsTool(server, options) {
     {
       description:
         'Deploy files to Cloud Run by providing their contents directly. Takes an array of file objects containing filename and content. Use this tool if the files only exist in the current chat context.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
       inputSchema: {
         project: withDefault(
           z
@@ -558,6 +600,12 @@ function registerDeployContainerImageTool(server, options) {
     {
       description:
         'Deploys a container image to Cloud Run. Use this tool if the user provides a container image URL.',
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
       inputSchema: {
         project: withDefault(
           z
