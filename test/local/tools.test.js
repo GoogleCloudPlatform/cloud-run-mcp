@@ -31,6 +31,58 @@ describe('registerTools', () => {
     );
   });
 
+  it('should publish behavior hints for every tool', async () => {
+    const server = {
+      registerTool: mock.fn(),
+    };
+
+    const { registerTools } = await esmock('../../tools/tools.js', {});
+
+    registerTools(server);
+
+    const readOnly = {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    };
+    const deploy = {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    };
+    const expected = {
+      list_projects: readOnly,
+      list_services: readOnly,
+      get_service: readOnly,
+      get_service_log: readOnly,
+      create_project: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+      deploy_local_folder: deploy,
+      deploy_file_contents: deploy,
+      deploy_container_image: deploy,
+    };
+
+    const registered = server.registerTool.mock.calls.map(
+      (call) => call.arguments[0]
+    );
+    assert.deepStrictEqual(registered.sort(), Object.keys(expected).sort());
+
+    for (const call of server.registerTool.mock.calls) {
+      const [name, config] = call.arguments;
+      assert.deepStrictEqual(
+        config.annotations,
+        expected[name],
+        `unexpected behavior hints for ${name}`
+      );
+    }
+  });
+
   describe('list_projects', () => {
     it('should list projects', async () => {
       const server = {
