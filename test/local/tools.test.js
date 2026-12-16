@@ -68,6 +68,11 @@ describe('registerTools', () => {
       deploy_container_image: deploy,
     };
 
+    const registered = server.registerTool.mock.calls.map(
+      (call) => call.arguments[0]
+    );
+    assert.deepStrictEqual(registered.sort(), Object.keys(expected).sort());
+
     for (const call of server.registerTool.mock.calls) {
       const [name, config] = call.arguments;
       assert.deepStrictEqual(
