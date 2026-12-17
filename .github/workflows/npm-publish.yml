@@ -146,11 +146,17 @@ jobs:
           jq -n \
             --arg name "${PKG_NAME}" \
             --arg ver "${PKG_VERSION}" \
-            '{
+            '(if ($name | test("^@[^/]+/[^/]+$"))
+              then ($name | split("/") | { namespace: .[0], name: .[1] })
+              else { namespace: "", name: $name }
+            end) as $p
+            | {
               publish_all: false,
               publishing_groups: [
-                {
-                  packages: [{ name: $name, version: $ver }]
+                (if $p.namespace != "" then { namespace: $p.namespace } else {} end) + {
+                  packages: [
+                    { name: $p.name, version: $ver }
+                  ]
                 }
               ]
             }' > "${manifest_path}"
