@@ -1,6 +1,6 @@
 {
   "name": "@google-cloud/cloud-run-mcp",
-  "version": "1.11.0",
+  "version": "1.14.0",
   "type": "module",
   "description": "Cloud Run MCP deployment tool",
   "main": "mcp-server.js",
@@ -56,7 +56,7 @@
     "google-proto-files": "^5.0.0",
     "googleapis": "^171.4.0",
     "js-yaml": "^4.1.1",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "c8": "^10.1.3",

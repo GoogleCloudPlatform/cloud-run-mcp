@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it, mock, beforeEach, afterEach } from 'node:test';
 import esmock from 'esmock';
 
@@ -513,6 +516,80 @@ describe('triggerCloudBuild', () => {
     const service = createServiceMock.mock.calls[0].arguments[0].service;
     assert.strictEqual(service.ingress, 'INGRESS_TRAFFIC_INTERNAL_ONLY');
   });
+
+  it('should pin generation in storageSource for Dockerfile builds when sourceGeneration is provided', async () => {
+    const { triggerCloudBuild } = await getTriggerCloudBuild();
+    await triggerCloudBuild(
+      'mock-project',
+      'mock-location',
+      'mock-bucket',
+      'source/1700000000-hash-nonce.zip',
+      'mock-repo',
+      'gcr.io/mock-project/mock-image',
+      true,
+      'mock-token',
+      () => {},
+      undefined,
+      '1763548200123456'
+    );
+
+    assert.strictEqual(createBuildMock.mock.callCount(), 1);
+    const createBuildRequest = createBuildMock.mock.calls[0].arguments[0];
+    assert.deepStrictEqual(createBuildRequest.build.source.storageSource, {
+      bucket: 'mock-bucket',
+      object: 'source/1700000000-hash-nonce.zip',
+      generation: '1763548200123456',
+    });
+  });
+
+  it('should pin generation in storageSource for Buildpack submitBuild when sourceGeneration is provided', async () => {
+    const { triggerCloudBuild } = await getTriggerCloudBuild();
+    await triggerCloudBuild(
+      'mock-project',
+      'mock-location',
+      'mock-bucket',
+      'source/1700000000-hash-nonce.zip',
+      'mock-repo',
+      'gcr.io/mock-project/mock-image',
+      false,
+      'mock-token',
+      () => {},
+      undefined,
+      9007199254740993n
+    );
+
+    assert.strictEqual(submitBuildMock.mock.callCount(), 1);
+    const submitBuildRequest = submitBuildMock.mock.calls[0].arguments[0];
+    assert.deepStrictEqual(submitBuildRequest.storageSource, {
+      bucket: 'mock-bucket',
+      object: 'source/1700000000-hash-nonce.zip',
+      generation: '9007199254740993',
+    });
+  });
+
+  it('should omit generation when sourceGeneration is empty or whitespace', async () => {
+    const { triggerCloudBuild } = await getTriggerCloudBuild();
+    await triggerCloudBuild(
+      'mock-project',
+      'mock-location',
+      'mock-bucket',
+      'source/1700000000-hash-nonce.zip',
+      'mock-repo',
+      'gcr.io/mock-project/mock-image',
+      true,
+      'mock-token',
+      () => {},
+      undefined,
+      '   '
+    );
+
+    assert.strictEqual(createBuildMock.mock.callCount(), 1);
+    const createBuildRequest = createBuildMock.mock.calls[0].arguments[0];
+    assert.deepStrictEqual(createBuildRequest.build.source.storageSource, {
+      bucket: 'mock-bucket',
+      object: 'source/1700000000-hash-nonce.zip',
+    });
+  });
 });
 
 describe('composeBuild', () => {
@@ -541,8 +618,12 @@ describe('composeBuild', () => {
   beforeEach(() => {
     logAndProgressMock = mock.fn();
     ensureARMock = mock.fn(() => Promise.resolve());
-    ensureBucketMock = mock.fn(() => Promise.resolve({}));
-    uploadToBucketMock = mock.fn(() => Promise.resolve());
+    ensureBucketMock = mock.fn(() =>
+      Promise.resolve({ name: 'mock-project_cloudbuild' })
+    );
+    uploadToBucketMock = mock.fn(() =>
+      Promise.resolve({ metadata: { generation: '1763548200999888' } })
+    );
     zipFilesMock = mock.fn(() => Promise.resolve(Buffer.from('mock-zip')));
     fsExistsSyncMock = mock.fn(() => true);
     checkServiceMock = mock.fn(() => Promise.resolve(false));
@@ -668,13 +749,31 @@ describe('composeBuild', () => {
     assert.strictEqual(ensureBucketCall.arguments[5], false);
     assert.strictEqual(uploadToBucketMock.mock.callCount(), 2);
 
-    // Verify archive name pattern source/{epoch}.{fingerprint}.tgz
+    // Verify archive name pattern source/{epoch}.{fingerprint}.{nonce}.tgz, uniqueness, and generation precondition
+    const uploadedName0 = uploadToBucketMock.mock.calls[0].arguments[2];
+    const uploadedName1 = uploadToBucketMock.mock.calls[1].arguments[2];
     assert.match(
-      uploadToBucketMock.mock.calls[0].arguments[2],
-      /^source\/\d+\.mock-fingerprint\.tgz$/
+      uploadedName0,
+      /^source\/\d+\.mock-fingerprint\.[0-9a-f]{16}\.tgz$/
     );
+    assert.match(
+      uploadedName1,
+      /^source\/\d+\.mock-fingerprint\.[0-9a-f]{16}\.tgz$/
+    );
+    assert.notStrictEqual(uploadedName0, uploadedName1);
+    assert.deepStrictEqual(uploadToBucketMock.mock.calls[0].arguments[3], {
+      preconditionOpts: { ifGenerationMatch: 0 },
+    });
 
     assert.strictEqual(createBuildMock.mock.callCount(), 2);
+    assert.deepStrictEqual(
+      createBuildMock.mock.calls[0].arguments[0].build.source.storageSource,
+      {
+        bucket: 'mock-project_cloudbuild',
+        object: uploadedName0,
+        generation: '1763548200999888',
+      }
+    );
   });
 
   it('should handle service with Dockerfile', async () => {
@@ -721,5 +820,119 @@ describe('composeBuild', () => {
     );
 
     assert.strictEqual(context.buildsClient.submitBuild.mock.callCount(), 1);
+  });
+
+  it('should reject build context with relative path traversal and fail fast before any uploads', async () => {
+    const resourcesConfig = {
+      source_builds: {
+        web: { context: 'web_dir' },
+        api: { context: '../../../.config/gcloud' },
+      },
+    };
+    const { composeBuild } = await getBuildModule();
+
+    await assert.rejects(
+      composeBuild(
+        resourcesConfig,
+        'mock-token',
+        'mock-project',
+        'us-central1',
+        '/folder',
+        () => {}
+      ),
+      /resolves outside the project directory/
+    );
+    assert.strictEqual(ensureARMock.mock.callCount(), 0);
+    assert.strictEqual(ensureBucketMock.mock.callCount(), 0);
+    assert.strictEqual(zipFilesMock.mock.callCount(), 0);
+    assert.strictEqual(uploadToBucketMock.mock.callCount(), 0);
+    assert.strictEqual(createBuildMock.mock.callCount(), 0);
+  });
+
+  it('should reject build context with absolute path', async () => {
+    const resourcesConfig = {
+      source_builds: {
+        web: { context: '/etc' },
+      },
+    };
+    const { composeBuild } = await getBuildModule();
+
+    await assert.rejects(
+      composeBuild(
+        resourcesConfig,
+        'mock-token',
+        'mock-project',
+        'us-central1',
+        '/folder',
+        () => {}
+      ),
+      /must be a relative path/
+    );
+    assert.strictEqual(zipFilesMock.mock.callCount(), 0);
+    assert.strictEqual(uploadToBucketMock.mock.callCount(), 0);
+    assert.strictEqual(createBuildMock.mock.callCount(), 0);
+  });
+
+  it('should reject build context symlink resolving outside project directory', async () => {
+    const tmpRoot = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), 'cloud-run-mcp-build-link-')
+    );
+    const projectDir = path.join(tmpRoot, 'project');
+    const outsideDir = path.join(tmpRoot, 'outside');
+    await fs.promises.mkdir(projectDir, { recursive: true });
+    await fs.promises.mkdir(outsideDir, { recursive: true });
+    await fs.promises.symlink(outsideDir, path.join(projectDir, 'ctx-link'));
+
+    try {
+      const resourcesConfig = {
+        source_builds: {
+          web: { context: './ctx-link' },
+        },
+      };
+      const { composeBuild } = await getBuildModule();
+
+      await assert.rejects(
+        composeBuild(
+          resourcesConfig,
+          'mock-token',
+          'mock-project',
+          'us-central1',
+          projectDir,
+          () => {}
+        ),
+        /resolves outside the project directory/
+      );
+      assert.strictEqual(ensureARMock.mock.callCount(), 0);
+      assert.strictEqual(ensureBucketMock.mock.callCount(), 0);
+      assert.strictEqual(zipFilesMock.mock.callCount(), 0);
+      assert.strictEqual(uploadToBucketMock.mock.callCount(), 0);
+      assert.strictEqual(createBuildMock.mock.callCount(), 0);
+    } finally {
+      await fs.promises.rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('should forward ingress to triggerCloudBuild dry run', async () => {
+    const resourcesConfig = {
+      source_builds: {
+        web: { context: 'web_dir' },
+      },
+    };
+    const { composeBuild } = await getBuildModule();
+
+    await composeBuild(
+      resourcesConfig,
+      'mock-token',
+      'mock-project',
+      'us-central1',
+      '/folder',
+      () => {},
+      'INGRESS_TRAFFIC_INTERNAL_ONLY'
+    );
+
+    assert.strictEqual(context.runClient.createService.mock.callCount(), 1);
+    const { service } =
+      context.runClient.createService.mock.calls[0].arguments[0];
+    assert.strictEqual(service.ingress, 'INGRESS_TRAFFIC_INTERNAL_ONLY');
   });
 });

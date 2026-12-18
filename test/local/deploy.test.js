@@ -99,7 +99,7 @@ describe('Deploy Compose', () => {
       '../../lib/cloud-api/build.js': {
         triggerCloudBuild: triggerCloudBuildMock,
         composeBuild: mock.fn(
-          async (resourcesConfig, token, pId, reg, fPath, cb) => {
+          async (resourcesConfig, token, pId, reg, fPath, cb, ingress) => {
             for (const serviceName in resourcesConfig.source_builds) {
               const imageUrl = `${reg}-docker.pkg.dev/${pId}/mcp-cloud-run-deployments/${serviceName}:latest`;
               const buildResult = await triggerCloudBuildMock(
@@ -111,7 +111,8 @@ describe('Deploy Compose', () => {
                 imageUrl,
                 true,
                 token,
-                cb
+                cb,
+                ingress
               );
               resourcesConfig.source_builds[serviceName].image_id =
                 buildResult.results.images[0].name;
@@ -200,6 +201,73 @@ describe('Deploy Compose', () => {
       ),
       true
     );
+  });
+
+  test('rejects translated yamlPath escaping the project directory', async () => {
+    const prepareSourceDirectoryMock = mock.fn(async () => '/tmp/temp-dir');
+    const downloadRunComposeMock = mock.fn(async () => '/bin/run-compose');
+    const resourceComposeMock = mock.fn(async () => JSON.stringify({}));
+    const translateComposeMock = mock.fn(async () =>
+      JSON.stringify({
+        services: {
+          web: '../../etc/passwd',
+        },
+      })
+    );
+    const getProjectNumberMock = mock.fn(async () => '123456');
+    const cleanupTempDirectoryMock = mock.fn();
+    const readFileMock = mock.fn();
+    const replaceServiceMock = mock.fn();
+    const createServiceMock = mock.fn();
+
+    const { deployCompose } = await esmock('../../lib/deployment/deployer.js', {
+      '../../lib/deployment/source-processor.js': {
+        prepareSourceDirectory: prepareSourceDirectoryMock,
+        cleanupTempDirectory: cleanupTempDirectoryMock,
+      },
+      '../../lib/util/helpers.js': {
+        getProjectNumber: getProjectNumberMock,
+        logAndProgress: mock.fn(),
+      },
+      '../../lib/deployment/compose.js': {
+        runCompose: downloadRunComposeMock,
+        resourceCompose: resourceComposeMock,
+        translateCompose: translateComposeMock,
+        composeVolumes: mock.fn(async (rc) => rc),
+        composeSecrets: mock.fn(async (rc) => rc),
+      },
+      '../../lib/clients.js': {
+        getRunV1Client: mock.fn(async () => ({
+          namespaces: {
+            services: {
+              replaceService: replaceServiceMock,
+              create: createServiceMock,
+            },
+          },
+        })),
+      },
+      fs: {
+        promises: {
+          readFile: readFileMock,
+        },
+      },
+    });
+
+    await assert.rejects(
+      deployCompose({
+        projectId,
+        region,
+        files,
+        composeFilePath,
+        accessToken,
+        progressCallback: mock.fn(),
+      }),
+      /resolves outside the project directory/
+    );
+    assert.strictEqual(readFileMock.mock.callCount(), 0);
+    assert.strictEqual(replaceServiceMock.mock.callCount(), 0);
+    assert.strictEqual(createServiceMock.mock.callCount(), 0);
+    assert.strictEqual(cleanupTempDirectoryMock.mock.callCount(), 1);
   });
 
   test('calls composeSecrets during deployment', async () => {
@@ -404,5 +472,416 @@ describe('Deploy Compose', () => {
       call.arguments[0].requestBody.metadata.name,
       sanitizedName
     );
+  });
+
+  test('applies ingress policy annotation to v1 service config and forwards ingress to composeBuild', async () => {
+    const prepareSourceDirectoryMock = mock.fn(async () => '/tmp/temp-dir');
+    const getProjectNumberMock = mock.fn(async () => '123456');
+    const downloadRunComposeMock = mock.fn(async () => '/bin/run-compose');
+    const resourceComposeMock = mock.fn(async () =>
+      JSON.stringify({
+        source_builds: {
+          web: { context: 'app' },
+        },
+      })
+    );
+    const translateComposeMock = mock.fn(async () =>
+      JSON.stringify({
+        models: { 'my-model': 'model.yaml' },
+        services: { web: 'web.yaml' },
+      })
+    );
+    const composeBuildMock = mock.fn(async (rc) => rc);
+    const replaceServiceMock = mock.fn(async (params) => {
+      if (params.name.endsWith('/web')) {
+        const err = new Error('Not found');
+        err.code = 404;
+        throw err;
+      }
+      return { data: { metadata: { name: 'my-model' } } };
+    });
+    const createServiceMock = mock.fn(async () => ({
+      data: { status: { url: 'https://web.a.run.app' } },
+    }));
+
+    const { deploy } = await esmock('../../lib/deployment/deployer.js', {
+      '../../lib/deployment/helpers.js': {
+        makeFileDeploymentMetadata: mock.fn(() => ({
+          hasDockerfile: false,
+          composeFilePath,
+          deploymentAttrs: {},
+        })),
+      },
+      '../../lib/deployment/source-processor.js': {
+        prepareSourceDirectory: prepareSourceDirectoryMock,
+        cleanupTempDirectory: mock.fn(),
+      },
+      '../../lib/util/helpers.js': {
+        getProjectNumber: getProjectNumberMock,
+        logAndProgress: mock.fn(),
+        sanitizeCloudRunServiceName: (name) => name,
+      },
+      '../../lib/deployment/compose.js': {
+        runCompose: downloadRunComposeMock,
+        resourceCompose: resourceComposeMock,
+        translateCompose: translateComposeMock,
+        composeVolumes: mock.fn(async (rc) => rc),
+        composeSecrets: mock.fn(async (rc) => rc),
+      },
+      '../../lib/cloud-api/build.js': {
+        composeBuild: composeBuildMock,
+      },
+      '../../lib/clients.js': {
+        getRunV1Client: mock.fn(async () => ({
+          namespaces: {
+            services: {
+              replaceService: replaceServiceMock,
+              create: createServiceMock,
+            },
+          },
+        })),
+      },
+      fs: {
+        promises: {
+          readFile: mock.fn(
+            async () =>
+              'metadata:\n  name: web\n  annotations:\n    existing: keep\n    run.googleapis.com/ingress: all'
+          ),
+        },
+      },
+      path: path,
+    });
+
+    await deploy({
+      projectId,
+      region,
+      files,
+      accessToken,
+      progressCallback: mock.fn(),
+      ingress: 'INGRESS_TRAFFIC_INTERNAL_ONLY',
+    });
+
+    // Verify composeBuild received ingress
+    assert.strictEqual(composeBuildMock.mock.callCount(), 1);
+    assert.strictEqual(
+      composeBuildMock.mock.calls[0].arguments[6],
+      'INGRESS_TRAFFIC_INTERNAL_ONLY'
+    );
+
+    // Verify model deployed via replaceService got internal ingress annotation and preserved existing annotations
+    assert.strictEqual(replaceServiceMock.mock.callCount(), 2);
+    const modelBody = replaceServiceMock.mock.calls[0].arguments[0].requestBody;
+    assert.strictEqual(
+      modelBody.metadata.annotations['run.googleapis.com/ingress'],
+      'internal'
+    );
+    assert.strictEqual(modelBody.metadata.annotations['existing'], 'keep');
+
+    // Verify service deployed via create fallback got internal ingress annotation
+    assert.strictEqual(createServiceMock.mock.callCount(), 1);
+    const webBody = createServiceMock.mock.calls[0].arguments[0].requestBody;
+    assert.strictEqual(
+      webBody.metadata.annotations['run.googleapis.com/ingress'],
+      'internal'
+    );
+    assert.strictEqual(webBody.metadata.annotations['existing'], 'keep');
+  });
+
+  test('maps all v2 ingress policy values to v1 annotation values in deployCompose', async () => {
+    const cases = [
+      ['INGRESS_TRAFFIC_ALL', 'all'],
+      ['INGRESS_TRAFFIC_INTERNAL_ONLY', 'internal'],
+      [
+        'INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER',
+        'internal-and-cloud-load-balancing',
+      ],
+      ['INGRESS_TRAFFIC_NONE', 'none'],
+    ];
+
+    for (const [v2Ingress, expectedV1Ingress] of cases) {
+      const replaceServiceMock = mock.fn(async () => ({
+        data: { status: { url: 'https://web.a.run.app' } },
+      }));
+
+      const { deployCompose } = await esmock(
+        '../../lib/deployment/deployer.js',
+        {
+          '../../lib/deployment/source-processor.js': {
+            prepareSourceDirectory: mock.fn(async () => '/tmp/temp-dir'),
+            cleanupTempDirectory: mock.fn(),
+          },
+          '../../lib/util/helpers.js': {
+            getProjectNumber: mock.fn(async () => '123456'),
+            logAndProgress: mock.fn(),
+            sanitizeCloudRunServiceName: (name) => name,
+          },
+          '../../lib/deployment/compose.js': {
+            runCompose: mock.fn(async () => '/bin/run-compose'),
+            resourceCompose: mock.fn(async () => JSON.stringify({})),
+            translateCompose: mock.fn(async () =>
+              JSON.stringify({ services: { web: 'web.yaml' } })
+            ),
+            composeVolumes: mock.fn(async (rc) => rc),
+            composeSecrets: mock.fn(async (rc) => rc),
+          },
+          '../../lib/clients.js': {
+            getRunV1Client: mock.fn(async () => ({
+              namespaces: { services: { replaceService: replaceServiceMock } },
+            })),
+          },
+          fs: {
+            promises: {
+              readFile: mock.fn(async () => 'metadata:\n  name: web'),
+            },
+          },
+          path: path,
+        }
+      );
+
+      await deployCompose({
+        projectId,
+        region,
+        files,
+        composeFilePath,
+        accessToken,
+        progressCallback: mock.fn(),
+        ingress: v2Ingress,
+      });
+
+      const body = replaceServiceMock.mock.calls[0].arguments[0].requestBody;
+      assert.strictEqual(
+        body.metadata.annotations['run.googleapis.com/ingress'],
+        expectedV1Ingress
+      );
+    }
+  });
+
+  test('rejects unknown or prototype ingress policy values early in deployCompose', async () => {
+    for (const invalidIngress of ['INVALID_POLICY', 'constructor']) {
+      const prepareSourceDirectoryMock = mock.fn(async () => '/tmp/temp-dir');
+      const { deployCompose } = await esmock(
+        '../../lib/deployment/deployer.js',
+        {
+          '../../lib/deployment/source-processor.js': {
+            prepareSourceDirectory: prepareSourceDirectoryMock,
+            cleanupTempDirectory: mock.fn(),
+          },
+          '../../lib/util/helpers.js': {
+            logAndProgress: mock.fn(),
+          },
+        }
+      );
+
+      await assert.rejects(
+        deployCompose({
+          projectId,
+          region,
+          files,
+          composeFilePath,
+          accessToken,
+          progressCallback: mock.fn(),
+          ingress: invalidIngress,
+        }),
+        /Invalid ingress policy/
+      );
+      assert.strictEqual(prepareSourceDirectoryMock.mock.callCount(), 0);
+    }
+  });
+});
+
+describe('Deploy Source Staging Hardening', () => {
+  const projectId = 'test-project';
+  const region = 'us-central1';
+  const serviceName = 'my-service';
+  const accessToken = 'test-token';
+
+  test('deployWithZip uploads unique content-hashed archive with ifGenerationMatch:0 and pins generation in Cloud Run', async () => {
+    const archiveBuffer = Buffer.from('targz-archive-bytes');
+    const uploadedGeneration = '1763548200111222';
+    const uploadToStorageBucketMock = mock.fn(async (bucket, buf, name) => ({
+      name,
+      metadata: { generation: uploadedGeneration },
+    }));
+    const createServiceMock = mock.fn(async () => [
+      {
+        promise: async () => [{ uri: 'https://my-service.a.run.app' }],
+      },
+    ]);
+    const runClientMock = {
+      locationPath: (p, l) => `projects/${p}/locations/${l}`,
+      servicePath: (p, l, s) => `projects/${p}/locations/${l}/services/${s}`,
+      createService: createServiceMock,
+      updateService: mock.fn(),
+    };
+
+    const { deploy } = await esmock('../../lib/deployment/deployer.js', {
+      '../../lib/cloud-api/helpers.js': {
+        ensureApisEnabled: mock.fn(async () => {}),
+        callWithRetry: (fn) => fn(),
+      },
+      '../../lib/deployment/source-processor.js': {
+        prepareSourceDirectory: mock.fn(async () => '/tmp/prepared-src'),
+        cleanupTempDirectory: mock.fn(async () => {}),
+      },
+      '../../lib/deployment/universal-maker.js': {
+        runUniversalMaker: mock.fn(async () => ({
+          runtime: 'nodejs22',
+          command: 'npm',
+          args: ['start'],
+        })),
+      },
+      '../../lib/util/archive.js': {
+        zipFiles: mock.fn(async () => archiveBuffer),
+      },
+      '../../lib/cloud-api/storage.js': {
+        ensureStorageBucketExists: mock.fn(async (p, b) => ({ name: b })),
+        uploadToStorageBucket: uploadToStorageBucketMock,
+      },
+      '../../lib/cloud-api/run.js': {
+        checkCloudRunServiceExists: mock.fn(async () => false),
+      },
+      '../../lib/clients.js': {
+        getRunClient: mock.fn(async () => runClientMock),
+      },
+      '../../lib/util/helpers.js': {
+        logAndProgress: mock.fn(async () => {}),
+      },
+      '../../lib/deployment/helpers.js': {
+        makeFileDeploymentMetadata: () => ({
+          hasDockerfile: false,
+          composeFilePath: null,
+          deploymentAttrs: {
+            runtime: 'nodejs',
+            baseImage: 'nodejs22',
+          },
+        }),
+        canDeployWithoutBuild: () => true,
+      },
+    });
+
+    await deploy({
+      projectId,
+      serviceName,
+      region,
+      files: ['/abs/path/to/app'],
+      accessToken,
+    });
+
+    assert.strictEqual(uploadToStorageBucketMock.mock.callCount(), 1);
+    const uploadArgs = uploadToStorageBucketMock.mock.calls[0].arguments;
+    const stagedObjectName = uploadArgs[2];
+    assert.notStrictEqual(stagedObjectName, 'source.tar.gz');
+    assert.match(
+      stagedObjectName,
+      /^source\/\d+-[0-9a-f]{64}-[0-9a-f]{16}\.tar\.gz$/
+    );
+    assert.deepStrictEqual(uploadArgs[3], {
+      preconditionOpts: { ifGenerationMatch: 0 },
+    });
+
+    // Both dry-run and actual createService calls receive pinned generation
+    assert.strictEqual(createServiceMock.mock.callCount(), 2);
+    const actualCreateArgs = createServiceMock.mock.calls[1].arguments[0];
+    assert.deepStrictEqual(
+      actualCreateArgs.service.template.containers[0].sourceCode
+        .cloudStorageSource,
+      {
+        bucket: `${projectId}-source-bucket`,
+        object: stagedObjectName,
+        generation: uploadedGeneration,
+      }
+    );
+  });
+
+  test('deployWithBuild uploads unique content-hashed archive with ifGenerationMatch:0 and passes generation to triggerCloudBuild', async () => {
+    const archiveBuffer = Buffer.from('zip-archive-bytes');
+    const uploadedGeneration = '1763548200333444';
+    const uploadToStorageBucketMock = mock.fn(async (bucket, buf, name) => ({
+      name,
+      metadata: { generation: uploadedGeneration },
+    }));
+    const triggerCloudBuildMock = mock.fn(async () => ({
+      results: {
+        images: [
+          {
+            name: 'us-central1-docker.pkg.dev/test-project/mcp-cloud-run-deployments/my-service@sha256:abc',
+          },
+        ],
+      },
+    }));
+    const createServiceMock = mock.fn(async () => [
+      {
+        promise: async () => [{ uri: 'https://my-service.a.run.app' }],
+      },
+    ]);
+    const runClientMock = {
+      locationPath: (p, l) => `projects/${p}/locations/${l}`,
+      servicePath: (p, l, s) => `projects/${p}/locations/${l}/services/${s}`,
+      createService: createServiceMock,
+      updateService: mock.fn(),
+    };
+
+    const { deploy } = await esmock('../../lib/deployment/deployer.js', {
+      '../../lib/cloud-api/helpers.js': {
+        ensureApisEnabled: mock.fn(async () => {}),
+        callWithRetry: (fn) => fn(),
+      },
+      '../../lib/util/archive.js': {
+        zipFiles: mock.fn(async () => archiveBuffer),
+      },
+      '../../lib/cloud-api/storage.js': {
+        ensureStorageBucketExists: mock.fn(async (p, b) => ({ name: b })),
+        uploadToStorageBucket: uploadToStorageBucketMock,
+      },
+      '../../lib/cloud-api/registry.js': {
+        ensureArtifactRegistryRepoExists: mock.fn(async () => {}),
+      },
+      '../../lib/cloud-api/build.js': {
+        triggerCloudBuild: triggerCloudBuildMock,
+      },
+      '../../lib/cloud-api/run.js': {
+        checkCloudRunServiceExists: mock.fn(async () => false),
+      },
+      '../../lib/clients.js': {
+        getRunClient: mock.fn(async () => runClientMock),
+      },
+      '../../lib/util/helpers.js': {
+        logAndProgress: mock.fn(async () => {}),
+      },
+      '../../lib/deployment/helpers.js': {
+        makeFileDeploymentMetadata: () => ({
+          hasDockerfile: true,
+          composeFilePath: null,
+          deploymentAttrs: {},
+        }),
+        canDeployWithoutBuild: () => false,
+      },
+    });
+
+    await deploy({
+      projectId,
+      serviceName,
+      region,
+      files: [{ filename: 'Dockerfile', content: 'FROM alpine' }],
+      accessToken,
+    });
+
+    assert.strictEqual(uploadToStorageBucketMock.mock.callCount(), 1);
+    const uploadArgs = uploadToStorageBucketMock.mock.calls[0].arguments;
+    const stagedObjectName = uploadArgs[2];
+    assert.notStrictEqual(stagedObjectName, 'source.zip');
+    assert.match(
+      stagedObjectName,
+      /^source\/\d+-[0-9a-f]{64}-[0-9a-f]{16}\.zip$/
+    );
+    assert.deepStrictEqual(uploadArgs[3], {
+      preconditionOpts: { ifGenerationMatch: 0 },
+    });
+
+    assert.strictEqual(triggerCloudBuildMock.mock.callCount(), 1);
+    const buildArgs = triggerCloudBuildMock.mock.calls[0].arguments;
+    assert.strictEqual(buildArgs[2], `${projectId}-source-bucket`);
+    assert.strictEqual(buildArgs[3], stagedObjectName);
+    assert.strictEqual(buildArgs[10], uploadedGeneration);
   });
 });

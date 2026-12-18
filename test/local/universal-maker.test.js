@@ -27,7 +27,7 @@ describe('Universal Maker', () => {
   };
 
   const childProcessMock = {
-    exec: mock.fn(),
+    execFile: mock.fn(),
   };
 
   const osMock = {
@@ -46,7 +46,7 @@ describe('Universal Maker', () => {
   test('runUniversalMaker skips download if binary exists and runs successfully', async () => {
     fsMock.existsSync.mock.resetCalls();
     fsMock.readFileSync.mock.resetCalls();
-    childProcessMock.exec.mock.resetCalls();
+    childProcessMock.execFile.mock.resetCalls();
     artifactsMock.ensureRepositoryDownloaded.mock.resetCalls();
 
     // Mock binary exists and is up to date
@@ -79,8 +79,8 @@ describe('Universal Maker', () => {
       '../../lib/util/artifacts.js': artifactsMock,
     });
 
-    // Mock exec only for binary execution
-    childProcessMock.exec.mock.mockImplementation((cmd, cb) => {
+    // Mock execFile only for binary execution
+    childProcessMock.execFile.mock.mockImplementation((file, args, cb) => {
       cb(null, { stdout: '', stderr: '' });
     });
 
@@ -101,6 +101,49 @@ describe('Universal Maker', () => {
       artifactsMock.ensureRepositoryDownloaded.mock.callCount(),
       1
     );
+
+    // Verify execFile was called with argument array (no shell interpolation)
+    assert.strictEqual(childProcessMock.execFile.mock.callCount(), 1);
+    const [calledBin, calledArgs] =
+      childProcessMock.execFile.mock.calls[0].arguments;
+    assert.equal(calledBin, '/home/user/.cloud-run-mcp/bin/universal_maker');
+    assert.equal(calledArgs[0], '-application_dir');
+    assert.equal(calledArgs[1], '/app/dir');
+    assert.equal(calledArgs[2], '-output_dir');
+    assert.ok(calledArgs[3].startsWith('/tmp/um-output-'));
+    assert.equal(calledArgs[4], '-output_format');
+    assert.equal(calledArgs[5], 'json');
+  });
+
+  test('runUniversalMaker passes appDir with shell metacharacters as literal execFile arg', async () => {
+    fsMock.existsSync.mock.resetCalls();
+    fsMock.readFileSync.mock.resetCalls();
+    childProcessMock.execFile.mock.resetCalls();
+    artifactsMock.ensureRepositoryDownloaded.mock.resetCalls();
+
+    artifactsMock.ensureRepositoryDownloaded.mock.mockImplementation(
+      () => '/home/user/.cloud-run-mcp/bin/universal_maker'
+    );
+    fsMock.existsSync.mock.mockImplementation(() => false);
+    childProcessMock.execFile.mock.mockImplementation((file, args, cb) => {
+      cb(null, { stdout: '', stderr: '' });
+    });
+
+    const um = await esmock('../../lib/deployment/universal-maker.js', {
+      fs: fsMock,
+      child_process: childProcessMock,
+      os: osMock,
+      '../../lib/util/helpers.js': helpersMock,
+      '../../lib/util/artifacts.js': artifactsMock,
+    });
+
+    const maliciousAppDir = '/tmp/app-$(touch /tmp/pwned)"`id`';
+    await um.runUniversalMaker(maliciousAppDir, 'fake-token', mock.fn());
+
+    assert.strictEqual(childProcessMock.execFile.mock.callCount(), 1);
+    const [, calledArgs] = childProcessMock.execFile.mock.calls[0].arguments;
+    assert.equal(calledArgs[0], '-application_dir');
+    assert.equal(calledArgs[1], maliciousAppDir);
   });
 
   test('runUniversalMaker behaves correctly when binary fails to download', async () => {
