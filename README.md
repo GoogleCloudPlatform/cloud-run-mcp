@@ -97,6 +97,7 @@ The configuration file syntax can be different across clients. Please refer to t
 - [**VSCode**](https://code.visualstudio.com/docs/copilot/chat/mcp-servers)
 - [**Claude Desktop**](https://modelcontextprotocol.io/quickstart/user)
 - [**Cursor**](https://docs.cursor.com/context/model-context-protocol)
+- [**Rovo CLI**](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta) — Run `rovo mcp` to edit `~/.rovo/mcp.json`. Add the local `cloud-run` entry below under `mcpServers` and set `"transport": "stdio"` inside that entry.
 
 Once you have identified how to configure your MCP client, select one of these two options to set up the MCP server.
 We recommend setting up as a local MCP server using Node.js.
