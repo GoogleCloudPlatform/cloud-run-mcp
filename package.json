@@ -53,6 +53,7 @@
     "@modelcontextprotocol/sdk": "^1.24.3",
     "archiver": "^8.0.0",
     "express": "^5.1.0",
+    "google-auth-library": "^9.15.1",
     "google-proto-files": "^5.0.0",
     "googleapis": "^171.4.0",
     "js-yaml": "^4.1.1",
