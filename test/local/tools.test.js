@@ -237,6 +237,41 @@ describe('registerTools', () => {
   });
 
   describe('get_service_log', () => {
+    it('stops after ten pages and only reports truncation if more remain', async () => {
+      for (const pages of [10, 11]) {
+        const server = { registerTool: mock.fn() };
+        let count = 0;
+        const getServiceLogs = async () => {
+          count++;
+          return {
+            logs: 'page ' + count,
+            requestOptions:
+              count < pages ? { pageToken: String(count) } : undefined,
+          };
+        };
+        const { registerTools } = await esmock(
+          '../../tools/tools.js',
+          {},
+          {
+            '../../lib/cloud-api/run.js': { getServiceLogs },
+          }
+        );
+        registerTools(server, { gcpCredentialsAvailable: true });
+        const handler = server.registerTool.mock.calls.find(
+          (call) => call.arguments[0] === 'get_service_log'
+        ).arguments[2];
+        const result = await handler({
+          project: 'my-project',
+          region: 'my-region',
+          service: 'my-service',
+        });
+        assert.equal(count, 10);
+        const text = result.content[0].text;
+        assert.ok(text.includes('page 10'));
+        assert.equal(text.includes('Truncated after 10 pages'), pages > 10);
+      }
+    });
+
     it('should get service logs', async () => {
       const server = {
         registerTool: mock.fn(),

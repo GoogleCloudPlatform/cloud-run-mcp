@@ -630,9 +630,109 @@ describe('Compose Deployment', () => {
       });
     };
 
+    const secretConfig = (project) => ({
+      project,
+      secrets: {
+        db: { name: 'db', file: './db.txt', mount: 'db' },
+      },
+    });
+
+    function assertNoSecretChanges() {
+      assert.equal(createSecretMock.mock.callCount(), 0);
+      assert.equal(addSecretAccessorBindingMock.mock.callCount(), 0);
+      assert.equal(fsPromisesMock.readFile.mock.callCount(), 0);
+      assert.equal(addSecretVersionMock.mock.callCount(), 0);
+    }
+
+    beforeEach(() => {
+      for (const fn of [
+        ensureApisEnabledMock,
+        getProjectNumberMock,
+        getSecretMock,
+        createSecretMock,
+        addSecretAccessorBindingMock,
+        fsPromisesMock.readFile,
+        addSecretVersionMock,
+      ]) {
+        fn.mock.resetCalls();
+      }
+    });
+
+    test('rejects invalid project names before provisioning secrets', async () => {
+      const { composeSecrets } = await setupCompose();
+      getSecretMock.mock.mockImplementation(async () => ({
+        labels: { 'managed-by': 'runcompose' },
+      }));
+      for (const project of [undefined, null, '', '   ', 123]) {
+        await assert.rejects(
+          composeSecrets(
+            secretConfig(project),
+            'token',
+            'project-id',
+            '/app-dir',
+            mock.fn()
+          ),
+          /Compose project name must be a non-empty string/
+        );
+      }
+      assert.equal(ensureApisEnabledMock.mock.callCount(), 0);
+      assert.equal(getProjectNumberMock.mock.callCount(), 0);
+      assert.equal(getSecretMock.mock.callCount(), 0);
+      assertNoSecretChanges();
+    });
+
+    test('refuses existing secrets unless both ownership labels match', async () => {
+      const { composeSecrets } = await setupCompose();
+      for (const labels of [
+        undefined,
+        { 'managed-by': 'runcompose' },
+        { 'run-compose-project': 'my-project' },
+        { 'managed-by': 'other', 'run-compose-project': 'my-project' },
+        { 'managed-by': 'runcompose', 'run-compose-project': 'other' },
+      ]) {
+        getSecretMock.mock.mockImplementation(async () => ({ labels }));
+        await assert.rejects(
+          composeSecrets(
+            secretConfig('my-project'),
+            'token',
+            'project-id',
+            '/app-dir',
+            mock.fn()
+          ),
+          /Refusing to modify existing secret 'db'/
+        );
+      }
+      assertNoSecretChanges();
+    });
+
+    test('updates an existing secret with matching sanitized project label', async () => {
+      const { composeSecrets } = await setupCompose();
+      getSecretMock.mock.mockImplementation(async () => ({
+        labels: {
+          'managed-by': 'runcompose',
+          'run-compose-project': 'my-project',
+        },
+      }));
+      const version = 'projects/p/secrets/db/versions/2';
+      addSecretVersionMock.mock.mockImplementation(async () => ({
+        name: version,
+      }));
+      const result = await composeSecrets(
+        secretConfig('My-Project'),
+        'token',
+        'project-id',
+        '/app-dir',
+        mock.fn()
+      );
+      assert.equal(createSecretMock.mock.callCount(), 0);
+      assert.equal(addSecretAccessorBindingMock.mock.callCount(), 1);
+      assert.equal(addSecretVersionMock.mock.callCount(), 1);
+      assert.equal(result.secrets.db.secret_version, version);
+    });
+
     test('should return resourcesConfig unchanged if no secrets present', async () => {
       const compose = await setupCompose();
-      const resourcesConfig = { project: 'test-project' };
+      const resourcesConfig = {};
       const result = await compose.composeSecrets(
         resourcesConfig,
         'token',
@@ -700,8 +800,6 @@ describe('Compose Deployment', () => {
         },
       };
 
-      ensureApisEnabledMock.mock.resetCalls();
-
       const result = await compose.composeSecrets(
         resourcesConfig,
         'token',
@@ -719,9 +817,6 @@ describe('Compose Deployment', () => {
 
     test('should reject secret file with relative path traversal', async () => {
       const compose = await setupCompose();
-      createSecretMock.mock.resetCalls();
-      addSecretVersionMock.mock.resetCalls();
-      fsPromisesMock.readFile.mock.resetCalls();
 
       const resourcesConfig = {
         project: 'my-project',
@@ -751,9 +846,6 @@ describe('Compose Deployment', () => {
 
     test('should reject secret file with absolute path', async () => {
       const compose = await setupCompose();
-      createSecretMock.mock.resetCalls();
-      addSecretVersionMock.mock.resetCalls();
-      fsPromisesMock.readFile.mock.resetCalls();
 
       const resourcesConfig = {
         project: 'my-project',
@@ -796,9 +888,6 @@ describe('Compose Deployment', () => {
 
       try {
         const compose = await setupCompose();
-        createSecretMock.mock.resetCalls();
-        addSecretVersionMock.mock.resetCalls();
-        fsPromisesMock.readFile.mock.resetCalls();
 
         const resourcesConfig = {
           project: 'my-project',
