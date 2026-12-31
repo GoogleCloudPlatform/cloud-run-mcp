@@ -25,6 +25,63 @@ describe('Cloud Run API Helpers', () => {
   const accessToken = 'test-token';
   const resource = `projects/${projectId}/locations/${location}/services/${serviceId}`;
 
+  it('getServiceLogs rejects invalid names before creating a client', async () => {
+    const getLoggingClient = mock.fn();
+    const { getServiceLogs } = await esmock('../../../lib/cloud-api/run.js', {
+      '../../../lib/clients.js': { getLoggingClient },
+    });
+    for (const invalid of [undefined, null, '', 'invalid"name']) {
+      await assert.rejects(
+        getServiceLogs(projectId, location, invalid, accessToken),
+        /Invalid Cloud Run service ID/
+      );
+      await assert.rejects(
+        getServiceLogs(projectId, invalid, serviceId, accessToken),
+        /Invalid Cloud Run location/
+      );
+    }
+    assert.equal(getLoggingClient.mock.callCount(), 0);
+  });
+
+  it('getServiceLogs disables automatic pagination on every page', async () => {
+    const getEntries = mock.fn(async (options) => {
+      if (options.pageToken) return [[], null, {}];
+      const next = { filter: options.filter, pageToken: 'next' };
+      return [[], next, { nextPageToken: 'next' }];
+    });
+    const { getServiceLogs } = await esmock('../../../lib/cloud-api/run.js', {
+      '../../../lib/clients.js': {
+        getLoggingClient: async () => ({ getEntries }),
+      },
+    });
+    const first = await getServiceLogs(
+      projectId,
+      location,
+      serviceId,
+      accessToken
+    );
+    const last = await getServiceLogs(
+      projectId,
+      location,
+      serviceId,
+      accessToken,
+      first.requestOptions
+    );
+    assert.equal(last.requestOptions, undefined);
+    assert.equal(getEntries.mock.calls[1].arguments[0].pageToken, 'next');
+    for (const call of getEntries.mock.calls) {
+      const options = call.arguments[0];
+      assert.equal(options.autoPaginate, false);
+      assert.equal(options.pageSize, 100);
+      assert.ok(
+        options.filter.includes('resource.labels.service_name="test-service"')
+      );
+      assert.ok(
+        options.filter.includes('resource.labels.location="europe-west1"')
+      );
+    }
+  });
+
   it('setServicePublicAccess should set IAM policy for allUsers', async () => {
     const getIamPolicyMock = mock.fn(async () => [{ bindings: [] }]);
     const setIamPolicyMock = mock.fn(async () => ({}));
