@@ -43,7 +43,7 @@ describe('Cloud Run API Helpers', () => {
     assert.equal(getLoggingClient.mock.callCount(), 0);
   });
 
-  it('getServiceLogs disables automatic pagination on every page', async () => {
+  it('getServiceLogs keeps the validated query and paging limits on every page', async () => {
     const getEntries = mock.fn(async (options) => {
       if (options.pageToken) return [[], null, {}];
       const next = { filter: options.filter, pageToken: 'next' };
@@ -65,10 +65,27 @@ describe('Cloud Run API Helpers', () => {
       location,
       serviceId,
       accessToken,
-      first.requestOptions
+      {
+        ...first.requestOptions,
+        filter: 'different filter',
+        orderBy: 'timestamp asc',
+        pageSize: 500,
+        autoPaginate: true,
+        gaxOptions: { autoPaginate: true },
+        resourceNames: ['projects/other'],
+      }
     );
     assert.equal(last.requestOptions, undefined);
-    assert.equal(getEntries.mock.calls[1].arguments[0].pageToken, 'next');
+    const [initial, next] = getEntries.mock.calls.map(
+      (call) => call.arguments[0]
+    );
+    assert.deepEqual(next, { ...initial, pageToken: 'next' });
+    assert.equal(initial.orderBy, 'timestamp desc');
+    assert.ok(
+      initial.filter.includes(
+        `timestamp >= "${first.requestOptions.startTime}"`
+      )
+    );
     for (const call of getEntries.mock.calls) {
       const options = call.arguments[0];
       assert.equal(options.autoPaginate, false);
