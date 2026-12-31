@@ -313,8 +313,10 @@ function registerGetServiceLogTool(server, options) {
     gcpTool(
       options.gcpCredentialsAvailable,
       async ({ project, region, service }) => {
+        const MAX_LOG_PAGES = 10;
         let allLogs = [];
         let requestOptions;
+        let pageCount = 0;
         try {
           do {
             // Fetch a page of logs
@@ -330,10 +332,15 @@ function registerGetServiceLogTool(server, options) {
               allLogs.push(response.logs);
             }
 
-            // Set the requestOptions incl pagintion token for the next iteration
-
+            // Set the requestOptions incl pagination token for the next iteration
             requestOptions = response.requestOptions;
-          } while (requestOptions); // Continue as long as there is a next page token
+            pageCount += 1;
+          } while (requestOptions && pageCount < MAX_LOG_PAGES);
+          if (requestOptions) {
+            allLogs.push(
+              `[Truncated after ${MAX_LOG_PAGES} pages; additional log entries are available.]`
+            );
+          }
           return {
             content: [
               {
